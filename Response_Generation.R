@@ -28,7 +28,7 @@
   brk <- c(1, 2, 3, 4, 5, 6, 18, 30, 42, Inf)
   
   # Covariates of the model cells (year and yymm = LiDAR flight year and month, YY and YYMM; not model covariates)
-  vars <- c("p95", "sdp95", "rumple", "fhd", "sdfhd", "nrd", "pd", "chili", "waterdist", "edgedist", "raddist", "elev", "beamagl", "ftype", "station", "year", "yymm")
+  vars <- c("p95", "rumple", "fhd", "sdfhd", "nrd", "pd", "chili", "ftdiv", "waterdist", "edgedist", "raddist", "elev", "beamagl", "ftype", "station", "year", "yymm")
   
   # Stacked raster (300 m covariates; responses vir_<season>, hot_<season>, nyr_<season>; habitat class and station as labeled classes), and voxel layer names (v1_2 ... v42_Inf)
   stk <- rast(paste0(out_dir, "stack_300m.tif"))
@@ -56,6 +56,7 @@
 
 ##################################################################
 # HABITAT CLASSES: 300 m cells with forest LiDAR per habitat class (FIA forest type group, Other, or Shrub; bar chart)
+# Shows ALL classes; those with <2000 sample points are aggregated into 'other'
 {
   g <- freq(mask(stk[["ftype"]], stk[["p95"]])) %>%
     ggplot(aes(x = count, y = reorder(value, count))) +
@@ -76,10 +77,11 @@
   sp <- mask(sp, noNA(sp[[c(vars, "vir", "hot", "nyr")]], falseNA = T))
   fa <- mask(fa, noNA(fa[[c(vars, "vir", "hot", "nyr")]], falseNA = T))
   
-  # Habitat class colors: one color per class, in class order (as in the forest type curves of stopover_lidar_model.R), grey for Other; named by class label
-  lv <- levels(stk[["ftype"]])[[1]]$ftype
-  fcol <- setNames(hcl.colors(length(lv), "Dark 3"), lv)
-  fcol["Other"] <- "#bdbdbd"
+  # Habitat class colors: TreeMap color of each forest type (treemap_fortypcd.csv in out_dir: code, color, name), light grey for Other, dark grey for Shrub; named by class label (code + name, as in ftype)
+  fcol <- read.csv(paste0(out_dir, "treemap_fortypcd.csv")) %>%
+    mutate(label = paste(code, name)) %>%
+    pull(col, name = label) %>%
+    c("Other" = "#bdbdbd", "Shrub (LiDAR p95 1-5 m)" = "#4d4d4d")
   
   # Habitat classes of the autumn model cells as polygons, one per class (used by both maps below)
   ft_poly <- as.polygons(fa[["ftype"]])
@@ -88,17 +90,50 @@
 
 
 ##################################################################
+# HABITAT CLASSES PER RADAR: share of each habitat class (FIA forest type, Other, or Shrub) among each listed station's autumn model cells, one pie chart per station
+# Autumn model cells (fa), the larger radar coverage, as in the maps and ridgelines; colors = habitat class colors (fcol: TreeMap colors)
+{
+  # Stations shown (as in stopover_lidar_station_models.R)
+  stations <- c("KCCX", "KBGM", "KRLX", "KFCX", "KENX", "KBOX")
+  
+  # Model cells per station and habitat class (listed stations only) -> one pie per station: a single bar of shares (position = "fill", adds up to 1) bent into a circle (coord_polar), white lines between slices
+  # Layout: 2 rows of pies, legend in one column with smaller text so all classes fit
+  g <- as.data.frame(fa[[c("station", "ftype")]], na.rm = T) %>%
+    count(station, ftype) %>%
+    filter(station %in% stations) %>%
+    ggplot(aes(x = "", y = n, fill = ftype)) +
+    geom_col(position = "fill", width = 1, colour = "white", linewidth = 0.2) +
+    coord_polar(theta = "y") +
+    facet_wrap(~ station, nrow = 2) +
+    scale_fill_manual(values = fcol) +
+    guides(fill = guide_legend(ncol = 1)) +
+    theme_void() +
+    theme(legend.text = element_text(size = 9), legend.key.size = unit(0.45, "cm")) +
+    labs(fill = "Habitat class", title = "Habitat class shares of each radar station's autumn model cells")
+  print(g)
+}
+
+
+
+##################################################################
 # MAPS of the model cells: responses (spring and autumn) and covariates (deciles as color breaks), habitat class, LiDAR flight month, and the voxel layers
 # Covariate, habitat class, flight month, and voxel layers come from the autumn model cells (fa), which have the larger radar coverage
 {
-  # Mapview basemap options, getting rid of watermarks
-  options("mapviewBasemaps" = c("CartoDB.Positron", "CartoDB.DarkMatter", "OpenStreetMap", "Esri.WorldImagery", "OpenTopoMap"))
+  mapviewOptions(basemaps = c("Esri.WorldGrayCanvas", "OpenStreetMap", "Esri.WorldImagery", "OpenTopoMap"))
   
   # Map layer names (no "/" or "\": mapview uses each name in an HTML dependency name, which cannot contain them)
-  lyr <- c(p95 = "Canopy height p95 (m)", sdp95 = "Canopy height SD (m)", rumple = "Rumple index (canopy surface per flat area)",
-           fhd = "Vertical diversity (FHD)", sdfhd = "FHD SD (horizontal heterogeneity)",
-           nrd = "Shrub layer (share of returns at 1-2 m)", chili = "Heat load (CHILI)", waterdist = "Distance to water (m)",
-           edgedist = "Distance to forest edge (m)", pd = "Point density (returns per m2)", elev = "Elevation (m)")
+  lyr <- c(p95 = "Canopy height p95 (m)", 
+           sdp95 = "Canopy height SD (m)", 
+           rumple = "Rumple index (canopy surface per flat area)",
+           fhd = "Vertical diversity (FHD)", 
+           sdfhd = "FHD SD (horizontal heterogeneity)",
+           nrd = "Shrub layer NRD (share of 0-2 m returns at 1-2 m)", 
+           chili = "Heat load (CHILI)", 
+           ftdiv = "Forest-type Diversity",
+           waterdist = "Distance to water (m)",
+           edgedist = "Distance to forest edge (m)", 
+           pd = "Point density (returns per m2)", 
+           elev = "Elevation (m)")
   
   # Main map: spring and autumn VIR and hotspot layers (shown); the covariate, habitat class, and flight month layers added below are hidden (turn on in the layer menu)
   map <- mapview(sp[["vir"]], layer.name = "Spring VIR", col.regions = turbo,
@@ -106,11 +141,11 @@
                  na.color = "transparent", maxpixels = 1.4e6) +
     mapview(fa[["vir"]], layer.name = "Autumn VIR", col.regions = turbo,
             at = unique(quantile(values(fa[["vir"]]), seq(0, 1, 0.1), na.rm = T)),
-            na.color = "transparent", maxpixels = 1.4e6) +
+            na.color = "transparent", maxpixels = 1.4e6, hide = T) +
     mapview(sp[["hot"]], layer.name = "Spring Hotspot in all 3 years", col.regions = c("gray55", "firebrick"),
-            at = c(-0.5, 0.5, 1.5), na.color = "transparent", maxpixels = 1.4e6) +
+            at = c(-0.5, 0.5, 1.5), na.color = "transparent", maxpixels = 1.4e6, hide = T) +
     mapview(fa[["hot"]], layer.name = "Autumn Hotspot in all 3 years", col.regions = c("gray55", "firebrick"),
-            at = c(-0.5, 0.5, 1.5), na.color = "transparent", maxpixels = 1.4e6)
+            at = c(-0.5, 0.5, 1.5), na.color = "transparent", maxpixels = 1.4e6, hide = T)
   
   # Covariate layers of the autumn model cells (hidden)
   for (v in names(lyr)) {
