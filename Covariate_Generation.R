@@ -43,6 +43,12 @@
   vir_cap <- 7000
   shrub_min <- 50
   
+  # Thinning of the stack: keep every fac-th 300 m cell in each direction (fac = 3: one cell per 900 m x 900 m block), so model cells are at least 900 m apart (less spatial autocorrelation)
+  fac <- 3
+  
+  # Radar range window (km from each cell's station) of the cells kept in the stack (RADAR RANGE MASK)
+  range_km <- c(10, Inf)
+  
   # Processing: small blocks, large GDAL cache (the JT files are stored in 512 x 512 tiles)
   terraOptions(memmax = 2)
   gdalCache(12000)
@@ -199,12 +205,13 @@
 
 
 ##################################################################
-# SHRUB LAYER (nrd.tif): mean % of all returns at 1-2 m (height layer 2 = V bin V2 of both datasets) over each 300 m cell's forest pixels
+# SHRUB LAYER (nrd.tif): mean NRD over each 300 m cell's forest pixels
+# NRD of a pixel = returns at 1-2 m / returns at 0-2 m = V2 / (V1 + V2), from 0 (no 0-2 m returns in the shrub layer) to 1 (all of them); NA where a pixel has no returns below 2 m
 {
   if (!file.exists(cf("nrd"))) {
     tf <- tempfile(fileext = ".tif")
-    c(layer10(2), veg) %>%
-      lapp(function(a, v) ifelse(v == 2, a, NA), filename = tf) %>%   # 1-2 m of forest pixels
+    c(lr("V1"), lr("V2"), veg) %>%
+      lapp(function(a, b, v) ifelse(v == 2 & a + b > 0, b / (a + b), NA), filename = tf) %>%   # NRD of forest pixels (10 m, temporary file)
       aggregate(30, fun = "mean", na.rm = T) %>%
       setNames("nrd") %>% writeRaster(cf("nrd"))
     unlink(tf)
@@ -271,6 +278,14 @@ if (!file.exists(cf("waterdist"))) {
 }
 
 
+##################################################################
+# Forest Diversity (ftdiv.tif): mean elevation (m) of each 300 m cell's 10 m pixels (GEE, 3DEP 10 m)
+{
+  if (!file.exists(cf("ftdiv"))) {
+    g300("ftdiv") %>% setNames("ftdiv") %>% writeRaster(cf("ftdiv"))
+  }
+}
+
 
 ##################################################################
 # ELEVATION (elev.tif): mean elevation (m) of each 300 m cell's 10 m pixels (GEE, 3DEP 10 m)
@@ -283,7 +298,7 @@ if (!file.exists(cf("waterdist"))) {
 
 
 ##################################################################
-# FOREST TYPE GROUP (fortype.tif): FIA forest type group code (e.g. 500 = oak/hickory) most common among each 300 m cell's TreeMap forest pixels (GEE, TreeMap 2020); NA = no forest pixels
+# FOREST TYPE (fortype.tif): FIA forest type code (TreeMap FORTYPCD, e.g. 801 = sugar maple/beech/yellow birch) most common among each 300 m cell's TreeMap forest pixels (GEE, TreeMap 2020); NA = no forest pixels
 {
   if (!file.exists(cf("fortype"))) {
     g300("fortype") %>% setNames("fortype") %>% writeRaster(cf("fortype"), datatype = "INT2S")
@@ -307,27 +322,25 @@ if (!file.exists(cf("waterdist"))) {
 
 
 ##################################################################
-# HABITAT CLASS (ftype.tif): Shrub when more than shrub_min % of a cell's kept pixels are scrub; otherwise its FIA forest type group
-# Groups with at least 500 non-shrub 300 m cells of forest LiDAR keep their own class (most common first); all other groups = Other; NA = no TreeMap forest pixels and not Shrub
+# HABITAT CLASS (ftype.tif): Shrub when more than shrub_min % of a cell's kept pixels are scrub; otherwise its FIA forest type (TreeMap FORTYPCD)
+# Forest types with at least 500 non-shrub 300 m cells of forest LiDAR keep their own class (most common first); all other types = Other; NA = no TreeMap forest pixels and not Shrub
 {
   if (!file.exists(cf("ftype"))) {
-    # FIA forest type groups: each group code is the first forest type code of its range
-    grp <- c("100" = "White/red/jack pine", "120" = "Spruce/fir", "140" = "Longleaf/slash pine", "150" = "Tropical softwoods", "160" = "Loblolly/shortleaf pine", "170" = "Other eastern softwoods", "180" = "Pinyon/juniper", "200" = "Douglas-fir", "220" = "Ponderosa pine", "240" = "Western white pine", "260" = "Fir/spruce/mountain hemlock", "280" = "Lodgepole pine", "300" = "Hemlock/Sitka spruce", "320" = "Western larch", "340" = "Redwood", "360" = "Other western softwoods", "370" = "California mixed conifer", "380" = "Exotic softwoods", "390" = "Other softwoods", "400" = "Oak/pine", "500" = "Oak/hickory", "600" = "Oak/gum/cypress", "700" = "Elm/ash/cottonwood", "800" = "Maple/beech/birch", "900" = "Aspen/birch", "910" = "Alder/maple", "920" = "Western oak", "940" = "Tanoak/laurel", "950" = "Other western hardwoods (retired)", "960" = "Other hardwoods", "970" = "Woodland hardwoods", "980" = "Tropical hardwoods", "990" = "Exotic hardwoods", "999" = "Nonstocked")
-    
-    # Shrub cells (1 = Shrub, 0 = not, NA = no kept pixels), and the forest type group of every other cell
+    # Shrub cells (1 = Shrub, 0 = not, NA = no kept pixels), and the forest type code of every other cell
     shrub <- rast(cf("scrub")) > shrub_min
-    fgrp <- mask(rast(cf("fortype")), shrub, maskvalues = 1)
+    fcode <- mask(rast(cf("fortype")), shrub, maskvalues = 1)
     
-    # 300 m cells with forest LiDAR (p95) per group, not counting Shrub cells -> groups with at least 500 cells, most common first
-    ft <- freq(mask(fgrp, rast(cf("p95")))) %>%
-      filter(count >= 500) %>%
+    # 300 m cells with forest LiDAR (p95) per forest type, not counting Shrub cells -> types with at least 2000 cells, most common first, with their names (treemap_fortypcd.csv in out_dir: code, TreeMap color, name)
+    ft <- read.csv(paste0(out_dir, "treemap_fortypcd.csv")) %>%
+      inner_join(freq(mask(fcode, rast(cf("p95")))), by = c("code" = "value")) %>%
+      filter(count >= 2000) %>%
       arrange(desc(count))
     
-    # Class of each 300 m cell: class i = row i of ft, then Other, then Shrub; labeled group code + name
+    # Class of each 300 m cell: class i = row i of ft, then Other, then Shrub; labeled code + name
     # (mask: cells without TreeMap forest pixels stay NA; terra versions differ in whether classify's 'others' also fills NA cells)
-    ftype <- classify(fgrp, cbind(ft$value, 1:nrow(ft)), others = nrow(ft) + 1) %>% mask(fgrp)
+    ftype <- classify(fcode, cbind(ft$code, 1:nrow(ft)), others = nrow(ft) + 1) %>% mask(fcode)
     ftype <- ifel(shrub == 1, nrow(ft) + 2, ftype)
-    levels(ftype) <- data.frame(value = 1:(nrow(ft) + 2), ftype = c(paste(ft$value, grp[as.character(ft$value)]), "Other", "Shrub (LiDAR p95 1-5 m)"))
+    levels(ftype) <- data.frame(value = 1:(nrow(ft) + 2), ftype = c(paste(ft$code, ft$name), "Other", "Shrub (LiDAR p95 1-5 m)"))
     ftype %>% setNames("ftype") %>% writeRaster(cf("ftype"))
     
     # Check: 300 m cells with forest LiDAR per habitat class
@@ -354,7 +367,6 @@ if (!file.exists(cf("waterdist"))) {
 }
 
 
-
 ##################################################################
 # RADAR BEAM HEIGHT (beamagl.tif): height (m) of the cell's station's lowest beam (0.5 degrees) above the ground
 # = station site elevation + beam height above the radar at that distance - cell elevation
@@ -364,6 +376,17 @@ if (!file.exists(cf("waterdist"))) {
     beam <- lapp(rast(cf("raddist")) * 1000, function(d) beam_height(beam_range(d, 0.5), 0.5, lat = mean(sta$lat)))  # beam height above the radar (m)
     (site + beam - rast(cf("elev"))) %>% setNames("beamagl") %>% writeRaster(cf("beamagl"))
   }
+}
+
+
+
+##################################################################
+# RADAR RANGE MASK (saved as range_mask_300m.tif in out_dir, rewritten on every run): 1 = 300 m cell between range_km[1] and range_km[2] km from its station (raddist.tif), NA = outside that window
+# Applied to every layer in the STACK chunk, so the responses, figures, and models only use these cells
+{
+  f_rng <- paste0(out_dir, "range_mask_300m.tif")
+  d <- rast(cf("raddist"))   # distance (km) from each cell to its station
+  ifel(d >= range_km[1] & d <= range_km[2], 1, NA, filename = f_rng, overwrite = T, datatype = "INT1U")
 }
 
 
@@ -405,11 +428,11 @@ if (!file.exists(cf("waterdist"))) {
       # Yearly VIR on the 300 m grid (one layer per year): each cell from its own station's raster (station.tif), values above vir_cap removed, bilinear; kept in the LiDAR window only
       vir <- lapply(sta$id, function(i) {
         rast(fp(sta$icao[i], s)) %>%
-          clamp(upper = vir_cap, values = F) %>%                     # yearly VIR above vir_cap -> NA
+          clamp(upper = vir_cap, values = F) %>% # yearly VIR above vir_cap -> NA
           project(grid300, method = "bilinear") %>%
-          mask(rast(cf("station")) == i, maskvalues = c(0, NA))     # cells of station i only
+          mask(rast(cf("station")) == i, maskvalues = c(0, NA)) # cells of station i only
       }) %>%
-        sprc() %>% merge() %>%   # stations joined (their cells do not overlap)
+        sprc() %>% merge() %>% # stations joined (their cells do not overlap)
         mask(win, maskvalues = c(0, NA))
       
       # Hot-year cutoff of each cell's station: one layer per year
@@ -432,10 +455,16 @@ if (!file.exists(cf("waterdist"))) {
 
 
 ##################################################################
-# STACK (saved as stack_300m.tif in out_dir, rewritten on every run so it always matches the cached layers): every 300 m layer in cov_dir as ONE raster
+# STACK (saved as stack_300m.tif in out_dir, rewritten on every run so it always matches the cached layers): every 300 m layer in cov_dir as ONE raster,
+# masked to the radar range window (range_mask_300m.tif) and thinned to one cell per fac x fac block
 # The station layer gets its ICAO codes as labels (stations.csv), so the model and figure scripts need only the stack
 {
-  stk <- rast(list.files(cov_dir, pattern = "\\.tif$", full.names = T))   # fails if any file is off the shared grid
+  # Thinning: init() gives every cell of the 300 m grid its column ("col") or row ("row") number; TRUE (1) = column and row both multiples of fac (kept), FALSE (0) = dropped
+  thin <- init(grid300, "col") %% fac == 0 & init(grid300, "row") %% fac == 0
+  
+  stk <- rast(list.files(cov_dir, pattern = "\\.tif$", full.names = T)) %>%   # fails if any file is off the shared grid
+    mask(rast(f_rng)) %>%                                                     # cells outside the radar range window -> NA in every layer
+    mask(thin, maskvalues = 0)                                                # dropped cells (thin = 0) -> NA in every layer
   levels(stk[["station"]]) <- data.frame(id = sta$id, station = sta$icao)
   writeRaster(stk, paste0(out_dir, "stack_300m.tif"), overwrite = T)
   
