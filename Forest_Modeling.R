@@ -19,16 +19,24 @@
   # Folder with the stacked raster (stack_300m.tif)
   out_dir <- "C:/Users/willd/Desktop/Everything/WLFW Project/LiDAR-stopover/"
   
-  # Habitat classes with their own models (first word of the class label: FIA forest type group code, or Shrub; Other, which pools the rare groups, left out), and season colors (as in stopover_lidar_model.R)
-  habitats <- c("500", "800", "100", "700", "400", "600", "160", "960", "120", "900", "Shrub")
+  # Habitat classes with their own models: every class of the stack but Other (which pools the rare forest types), most common first (first word of the class label: FIA forest type code, or Shrub)
+  habitats <- setdiff(sub(" .*", "", terra::levels(stk[["ftype"]])[[1]]$ftype), "Other")
+  
+  # Seasonal colors
   cols <- c(spring = "#1b9e77", autumn = "#d95f02")
   
   # Covariates: column name = panel label
-  covs <- c(p95 = "Canopy height p95 (m)", sdp95 = "SD of canopy height (m)", rumple = "Rumple index",
-            fhd = "Vertical diversity FHD (point density-adjusted)", sdfhd = "SD of FHD (point density-adjusted)",
-            nrd = "Shrub layer: % of returns at 1-2 m", chili = "Heat load, CHILI (cool to warm)",
-            waterdist = "Distance to water (m)", edgedist = "Distance to forest edge (m)",
-            beamagl = "Radar beam height above ground (m)", elev = "Elevation (m)")
+  covs <- c(p95 = "Canopy height p95 (m)", 
+            rumple = "Rumple index",
+            fhd = "Vertical diversity FHD (point density-adjusted)", 
+            sdfhd = "SD of FHD (point density-adjusted)",
+            nrd = "Shrub layer NRD (share of 0-2 m returns at 1-2 m)", 
+            chili = "Heat load, CHILI (cool to warm)",
+            ftdiv = "Forest-type Diversity",
+            waterdist = "Distance to water (m)", 
+            edgedist = "Distance to forest edge (m)",
+            beamagl = "Radar beam height above ground (m)", 
+            elev = "Elevation (m)")
   
   # Formula: one smooth per covariate (k = 20) + canopy height x vertical diversity + station random effect (as in stopover_lidar_model.R, without ftype)
   fml <- as.formula(paste("vir ~", paste0("s(", names(covs), ", k = 20)", collapse = " + "), "+ ti(p95, fhd) + s(station, bs = 're')"))
@@ -124,3 +132,6 @@
       print()
   }
 }
+
+# Forest-type curves saved for the forest-type overlay figures of stopover_lidar_model.R
+write.csv(eff, paste0(out_dir, "forest_curves.csv"), row.names = F)
